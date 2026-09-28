@@ -91,6 +91,17 @@ for (const text of profileChunks) {
   chunks.push({ slug: "", title: "关于王涛（站点主人）", published: true, text });
 }
 
+// ---- 高性价比人生指南 column (from HowToLiveBetter, Unlicense) ----
+// elite entries (A-grade × low-cost × big-gain) packed per section by build script output
+const guideKbPath = path.join(ROOT, "scripts/guide-kb.json");
+if (fs.existsSync(guideKbPath)) {
+  const guideKb = JSON.parse(fs.readFileSync(guideKbPath, "utf8"));
+  for (const g of guideKb) {
+    chunks.push({ slug: "", title: g.title, published: true, text: g.text });
+  }
+  console.log(`guide chunks added: ${guideKb.length}`);
+}
+
 console.log(`chunks: ${chunks.length}`);
 
 // ---- embed in batches ----
