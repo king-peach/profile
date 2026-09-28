@@ -959,3 +959,117 @@ html.ink .ink-btn-line {
 .ink-ask-md p:has(+ .ink-ask-md-h) {
   margin-bottom: 4px;
 }
+
+/* ============================================================
+   Guide column (高性价比人生指南) — /guide
+   ============================================================ */
+html.ink [data-page="Guide"] {
+  background: transparent;
+}
+.g-loading {
+  padding: 80px 0;
+  color: var(--ink-faint);
+  font-size: 14px;
+}
+.g-source {
+  font-size: 12.5px;
+  color: var(--ink-faint);
+  margin: 14px 0 26px;
+}
+.g-source a {
+  color: var(--cinnabar);
+  border-bottom: 1px solid var(--shadow-cin);
+}
+.g-sec {
+  margin-bottom: 26px;
+}
+.g-sec-desc {
+  color: var(--ink-faint);
+  font-size: 12.5px;
+  margin: -2px 0 16px;
+}
+.g-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+@media (max-width: 860px) {
+  .g-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.g-entry {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px 18px 14px;
+  background: var(--card);
+  transition: border-color 0.2s, transform 0.2s, box-shadow 0.2s;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.g-entry:hover {
+  border-color: var(--shadow-cin);
+  transform: translateY(-2px);
+  box-shadow: 4px 5px 0 var(--paper-deep);
+}
+.g-entry-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.g-entry-no {
+  font-family: var(--serif);
+  font-weight: 900;
+  font-size: 13px;
+  color: var(--cinnabar);
+  min-width: 26px;
+}
+.g-entry-title {
+  font-family: var(--serif);
+  font-weight: 700;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--ink);
+  flex: 1;
+}
+.g-grade {
+  font-family: var(--serif);
+  font-weight: 900;
+  font-size: 12px;
+  border: 1px solid;
+  border-radius: 5px;
+  padding: 1px 8px;
+  flex-shrink: 0;
+}
+.g-plain {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.7;
+  margin: 0;
+}
+.g-cost {
+  color: var(--ink-faint);
+  font-size: 11.5px;
+  margin: 0;
+}
+.g-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.g-tag {
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 2px 10px;
+  background: var(--card);
+}
+.g-tag.hot {
+  color: var(--cinnabar);
+  border-color: var(--shadow-cin);
+  background: var(--shadow-cin);
+  font-weight: 600;
+}

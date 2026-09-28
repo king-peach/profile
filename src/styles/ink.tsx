@@ -160,6 +160,7 @@ export const InkNav: React.FC<{ active?: string }> = ({ active }) => {
     { key: "experience", href: hrefWithState("/#experience"), label: t("nav.experience") },
     { key: "projects", href: hrefWithState("/#projects"), label: t("nav.projects") },
     { key: "blog", href: hrefWithState("/articles"), label: t("nav.blog") },
+    { key: "guide", href: hrefWithState("/guide"), label: isEn ? "Guide" : "指南" },
     { key: "about", href: hrefWithState("/#about"), label: t("nav.about") },
     { key: "contact", href: hrefWithState("/#contact"), label: t("nav.contact") },
   ];

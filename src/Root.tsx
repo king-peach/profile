@@ -6,7 +6,7 @@ import { HOME_SEO, ARTICLES_SEO, WORLDCUP_SEO, getCanonicalUrl, SITE_URL } from 
 import type ArticleDetailComponent from "./pages/ArticleDetail";
 import type ArticleListComponent from "./pages/ArticleList";
 
-type Route = { name: "home" } | { name: "article"; slug: string } | { name: "articles" } | { name: "worldcup" };
+type Route = { name: "home" } | { name: "article"; slug: string } | { name: "articles" } | { name: "worldcup" } | { name: "guide" };
 
 function match(path: string, pattern: string): Record<string, string> | null {
   const names: string[] = [];
@@ -30,6 +30,7 @@ function match(path: string, pattern: string): Record<string, string> | null {
 function getRoute(): Route {
   const p = window.location.pathname.replace(/\/+$/, "") || "/";
   if (p === "/worldcup") return { name: "worldcup" };
+  if (p === "/guide") return { name: "guide" };
   const article = match(p, "/article/:slug");
   if (article) return { name: "article", slug: article.slug };
   if (p === "/articles") return { name: "articles" };
@@ -55,12 +56,14 @@ function RouteLoading({ label }: { label: string }) {
 type ArticleDetailModule = typeof ArticleDetailComponent;
 type ArticleListModule = typeof ArticleListComponent;
 type WorldCupModule = typeof import("./pages/WorldCup").default;
+type GuideModule = typeof import("./pages/Guide").default;
 
 export default function Root() {
   const [route, setRoute] = useState<Route>(getRoute());
   const [ArticleDetailPage, setArticleDetailPage] = useState<ArticleDetailModule | null>(null);
   const [ArticleListPage, setArticleListPage] = useState<ArticleListModule | null>(null);
   const [WorldCupPage, setWorldCupPage] = useState<WorldCupModule | null>(null);
+  const [GuidePage, setGuidePage] = useState<GuideModule | null>(null);
   const { t, i18n } = useTranslation();
   const lang = i18n.language.startsWith("en") ? "en" : "zh";
   const locale = lang === "zh" ? "zh_CN" : "en_US";
@@ -118,7 +121,13 @@ export default function Root() {
         setWorldCupPage(() => module.default);
       });
     }
-  }, [route.name, ArticleDetailPage, ArticleListPage, WorldCupPage]);
+
+    if (route.name === "guide" && !GuidePage) {
+      import("./pages/Guide").then((module) => {
+        setGuidePage(() => module.default);
+      });
+    }
+  }, [route.name, ArticleDetailPage, ArticleListPage, WorldCupPage, GuidePage]);
 
   // 如果是文章详情页，不在这里渲染 SEO（由 ArticleDetail 处理）
   if (route.name === "article") {
@@ -126,6 +135,13 @@ export default function Root() {
       return <RouteLoading label={t("articles.loading", { defaultValue: "Loading..." })} />;
     }
     return <ArticleDetailPage slug={route.slug} />;
+  }
+
+  if (route.name === "guide") {
+    if (!GuidePage) {
+      return <RouteLoading label={lang === "en" ? "Loading guide..." : "加载指南..."} />;
+    }
+    return <GuidePage />;
   }
 
   if (route.name === "worldcup") {
