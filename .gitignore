@@ -45,3 +45,4 @@ SKILLS_USAGE.md
 /playwright/.cache/
 /playwright/.auth/
 .hermes/
+.aistudio/

@@ -521,13 +521,13 @@ async function fetchAllPages(notion: Client, databaseId: string) {
 async function main() {
   console.log("🚀 Notion SSG 数据获取脚本\n");
 
-  if (!NOTION_API_KEY) {
-    console.error("❌ NOTION_API_KEY 环境变量未设置");
-    process.exit(1);
-  }
-
-  if (!DATABASE_ID) {
-    console.error("❌ VITE_NOTION_DATASOURCE_ID 环境变量未设置");
+  if (!NOTION_API_KEY || !DATABASE_ID) {
+    const existingArticles = path.join(OUTPUT_DIR, "articles.json");
+    if (fs.existsSync(existingArticles)) {
+      console.log("ℹ️ 未配置 Notion 环境变量，复用已有静态数据 public/data/articles.json");
+      return;
+    }
+    console.error("❌ NOTION_API_KEY 或 VITE_NOTION_DATASOURCE_ID 环境变量未设置");
     process.exit(1);
   }
 

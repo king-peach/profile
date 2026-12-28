@@ -1,538 +1,523 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { useTranslation } from "react-i18next";
+import type React from "react";
+import { useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { ArrowRight, RotateCcw, Search } from "lucide-react";
 import { ThemeProvider } from "../components/ThemeContext";
-import { InkProvider, InkNav, InkFooter } from "../styles/ink";
-import "../styles/ink.css";
+import { DesignSystemProvider, useDesignSystem } from "../design/DesignSystemContext";
+import {
+  navigateSpa,
+  TAG_LABELS,
+  useArticlesFeed,
+  type ArticleSummary,
+} from "../design/usePortfolioData";
+import { ModernNav } from "../components/modern/ModernNav";
+import { ModernFooter } from "../components/modern/ModernFooter";
+import { FloatingDock } from "../components/modern/FloatingDock";
+import { AnimatedHairline, MaskRevealLine } from "../components/modern/MotionPrimitives";
+import ModernAsk from "../components/ask/ModernAsk";
 
-/* ============================================================
-   Notion types + extraction helpers (carried from legacy page)
-   ============================================================ */
-type NotionRichText = { plain_text?: string }[];
-type NotionProperty = {
-  type: string;
-  title?: NotionRichText;
-  rich_text?: NotionRichText;
-  select?: { name?: string; color?: string };
-  multi_select?: { name?: string; color?: string }[];
-  date?: { start?: string };
-  status?: { name?: string };
-};
-type NotionPage = {
-  object: "page";
-  id: string;
-  url?: string;
-  urlSlug?: string;
-  created_time?: string;
-  last_edited_time?: string;
-  properties?: Record<string, NotionProperty>;
-  content_markdown?: string;
-};
+const INITIAL_SHOW = 6;
+const EASE = [0.16, 1, 0.3, 1] as const;
 
-function getPlainText(t: { plain_text?: string; text?: { content?: string } }): string {
-  return t.plain_text || t.text?.content || "";
-}
-
-function extractTitle(p: NotionPage, fallbackMarkdown?: string): string {
-  const props = p.properties || {};
-  for (const key of Object.keys(props)) {
-    const prop = props[key];
-    if (prop?.type === "title" && Array.isArray(prop.title) && prop.title.length > 0) {
-      const text = prop.title.map(getPlainText).join("");
-      if (text) return text;
-    }
-  }
-  if (fallbackMarkdown) {
-    const m = fallbackMarkdown.match(/^#{1,2}\s+(.+)$/m);
-    if (m) return m[1].trim();
-  }
-  return "Untitled";
-}
-
-function extractRichText(prop?: NotionProperty): string {
-  if (!prop || prop.type !== "rich_text") return "";
-  return prop.rich_text?.map(getPlainText).join("") || "";
-}
-
-function extractTextProp(prop?: NotionProperty): string {
-  if (!prop) return "";
-  if (prop.type === "rich_text") return prop.rich_text?.map(getPlainText).join("") || "";
-  if (prop.type === "title") return prop.title?.map(getPlainText).join("") || "";
-  return "";
-}
-
-function extractSelect(prop?: NotionProperty): { name: string; color: string } | null {
-  if (!prop || prop.type !== "select" || !prop.select?.name) return null;
-  return { name: prop.select.name, color: prop.select.color || "gray" };
-}
-
-function extractDateProp(prop?: NotionProperty): string | null {
-  if (!prop || prop.type !== "date" || !prop.date?.start) return null;
-  return prop.date.start;
-}
-
-function getEffectiveDate(page: NotionPage): string | null {
-  const props = page.properties || {};
-  const dateProp = props["PublishDate"] || props["发布日期"] || props["日期"] || props["Date"];
-  return (
-    extractDateProp(dateProp as NotionProperty) ||
-    page.last_edited_time ||
-    page.created_time ||
-    null
-  );
-}
-
-function getEffectiveTimestamp(page: NotionPage): number {
-  const d = getEffectiveDate(page);
-  if (!d) return 0;
-  const ts = new Date(d).getTime();
-  return Number.isNaN(ts) ? 0 : ts;
-}
-
-function getStatus(p: NotionPage): string {
-  const props = p.properties || {};
-  const st = props["Published"];
-  if (st && st.type === "status" && st.status?.name) return st.status.name;
-  return "Draft";
-}
-
-function summaryOf(p: NotionPage): string {
-  const props = p.properties || {};
-  return extractRichText(
-    props["summary"] || props["摘要"] || props["Summary"] || props["描述"] || props["Description"]
-  );
-}
-
-function summaryEnOf(p: NotionPage): string {
-  const props = p.properties || {};
-  return extractTextProp(props["summaryEn"] || props["SummaryEn"] || props["SummaryEN"]);
-}
-
-const TAG_LABELS: Record<string, { zh: string; en: string }> = {
-  FrontEndEngineering: { zh: "前端工程化", en: "Front-end Engineering" },
-  DesignPattern: { zh: "设计模式", en: "Design Patterns" },
-  ProblemsReview: { zh: "疑难复盘", en: "Problems Review" },
-  Notes: { zh: "随笔", en: "Notes" },
-  JavaScript: { zh: "JS 基础", en: "JavaScript" },
-};
-
-const TAG_CODE_MAP: Record<string, string> = {
-  "Front-end Engineering": "FrontEndEngineering",
-  "前端工程化": "FrontEndEngineering",
-  DesignPattern: "DesignPattern",
-  "设计模式": "DesignPattern",
-  "Problems Review": "ProblemsReview",
-  "疑难问题复盘": "ProblemsReview",
-  Notes: "Notes",
-  "随笔": "Notes",
-  JavaScript: "JavaScript",
-  "JS基础": "JavaScript",
-};
-
-function getPageTagInfo(p: NotionPage): { code: string | null; label: string | null } {
-  const props = p.properties || {};
-  const tagSelect = extractSelect(props["Tags"] || props["标签"] || props["tags"]);
-  if (!tagSelect || !tagSelect.name) return { code: null, label: null };
-  const mappedCode = TAG_CODE_MAP[tagSelect.name] || tagSelect.name;
-  return { code: mappedCode || null, label: tagSelect.name };
-}
-
-/* ============================================================
-   Data hook (SSG static JSON, same pipeline as legacy page)
-   ============================================================ */
-function useNotionDatabase() {
-  const [allPages, setAllPages] = useState<NotionPage[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        setLoading(true);
-        const [res, contentRes] = await Promise.all([
-          fetch("/data/articles.json"),
-          fetch("/data/articles-content.json"),
-        ]);
-        if (!res.ok) throw new Error("加载静态数据失败");
-        const json = await res.json();
-
-        const contentMap: Record<string, string> = {};
-        if (contentRes.ok) {
-          const contentJson = await contentRes.json();
-          const articles = contentJson.articles || {};
-          for (const id of Object.keys(articles)) {
-            const md = articles[id].content_markdown;
-            if (md) contentMap[id] = md;
-          }
-        }
-
-        const items = (json.results || [])
-          .filter((r: NotionPage) => r.object === "page")
-          .map((r: NotionPage) => ({
-            ...r,
-            content_markdown: contentMap[r.id] || r.content_markdown,
-          }))
-          .sort((a: NotionPage, b: NotionPage) => getEffectiveTimestamp(b) - getEffectiveTimestamp(a));
-
-        if (alive) setAllPages(items);
-      } catch (e: any) {
-        if (alive) setError(e?.message || "加载失败");
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  return { allPages, loading, error };
-}
-
-/* ============================================================
-   Ink ArticleList page
-   ============================================================ */
 const ArticleListInner: React.FC = () => {
-  const { allPages, loading, error } = useNotionDatabase();
-  const { i18n } = useTranslation();
+  const { isEn, buildHref } = useDesignSystem();
+  const { articles, loading, error } = useArticlesFeed();
 
-  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
   const [tag, setTag] = useState("all");
   const [year, setYear] = useState("all");
   const [pubOnly, setPubOnly] = useState(false);
   const [expandedYears, setExpandedYears] = useState<Record<string, boolean>>({});
 
-  const isEn = i18n.language.startsWith("en");
-
   const tagSet = useMemo(() => {
-    const s: string[] = ["all"];
-    for (const p of allPages) {
-      const { code } = getPageTagInfo(p);
-      if (code && !s.includes(code)) s.push(code);
+    const set: string[] = ["all"];
+    for (const a of articles) {
+      if (a.tagCode && !set.includes(a.tagCode)) set.push(a.tagCode);
     }
-    return s;
-  }, [allPages]);
-
-  const yearSet = useMemo(() => {
-    const s: string[] = [];
-    for (const p of allPages) {
-      const d = getEffectiveDate(p);
-      if (d) {
-        const y = d.slice(0, 4);
-        if (!s.includes(y)) s.push(y);
-      }
-    }
-    return s.sort();
-  }, [allPages]);
-
-  const wordCounts = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const p of allPages) {
-      const md = p.content_markdown || "";
-      map[p.id] = md ? md.replace(/\s/g, "").length : 0;
-    }
-    return map;
-  }, [allPages]);
-
-  const filtered = useMemo(() => {
-    const query = q.trim().toLowerCase();
-    return allPages.filter((p) => {
-      if (pubOnly && getStatus(p) !== "Published") return false;
-      if (tag !== "all" && getPageTagInfo(p).code !== tag) return false;
-      if (year !== "all" && (getEffectiveDate(p) || "").slice(0, 4) !== year) return false;
-      if (query) {
-        const title = extractTitle(p, p.content_markdown);
-        const summary = summaryOf(p);
-        const summaryEn = summaryEnOf(p);
-        const hay = `${title} ${summary} ${summaryEn}`.toLowerCase();
-        if (!hay.includes(query)) return false;
-      }
-      return true;
-    });
-  }, [allPages, q, tag, year, pubOnly]);
-
-  const stats = useMemo(() => {
-    const total = allPages.length;
-    const words = allPages.reduce((s, p) => s + (wordCounts[p.id] || 0), 0);
-    const dates = allPages.map((p) => (getEffectiveDate(p) || "").slice(0, 10)).filter(Boolean);
-    const min = dates.length ? dates.reduce((a, b) => (a < b ? a : b)) : "—";
-    const max = dates.length ? dates.reduce((a, b) => (a > b ? a : b)) : "—";
-    const span = dates.length ? `${min.slice(0, 4)} – ${max.slice(0, 4)}` : "—";
-    const published = allPages.filter((p) => getStatus(p) === "Published").length;
-    return { total, words, span, published };
-  }, [allPages, wordCounts]);
-
-  const featured = useMemo(() => {
-    const pubs = allPages.filter((p) => getStatus(p) === "Published");
-    return { big: pubs[0], rest: pubs.slice(1, 4) };
-  }, [allPages]);
-
-  const groups = useMemo(() => {
-    const g: Record<string, NotionPage[]> = {};
-    for (const p of filtered) {
-      const d = getEffectiveDate(p) || "";
-      const y = d.slice(0, 4) || "—";
-      (g[y] = g[y] || []).push(p);
-    }
-    return Object.keys(g)
-      .sort()
-      .reverse()
-      .map((y) => ({ year: y, items: g[y] }));
-  }, [filtered]);
+    return set;
+  }, [articles]);
 
   const yearCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const p of allPages) {
-      const y = (getEffectiveDate(p) || "").slice(0, 4);
-      if (y) counts[y] = (counts[y] || 0) + 1;
+    for (const a of articles) {
+      if (a.year && a.year !== "—") {
+        counts[a.year] = (counts[a.year] || 0) + 1;
+      }
     }
     return counts;
-  }, [allPages]);
+  }, [articles]);
 
-  const navigate = (target: string) => {
-    if ((window as any).navigateTo) (window as any).navigateTo(target);
-    else window.location.href = target;
+  const yearSet = useMemo(() => Object.keys(yearCounts).sort(), [yearCounts]);
+  const maxYearCount = useMemo(
+    () => Math.max(1, ...Object.values(yearCounts)),
+    [yearCounts]
+  );
+
+  const stats = useMemo(() => {
+    const total = articles.length;
+    const words = articles.reduce((sum, a) => sum + a.wordCount, 0);
+    const dates = articles.map((a) => a.date).filter(Boolean);
+    const minYear = dates.length ? dates[dates.length - 1].slice(0, 4) : "—";
+    const maxYear = dates.length ? dates[0].slice(0, 4) : "—";
+    const span = dates.length ? `${minYear} – ${maxYear}` : "—";
+    const published = articles.filter((a) => a.published).length;
+    return { total, words, span, published };
+  }, [articles]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return articles.filter((a) => {
+      if (pubOnly && !a.published) return false;
+      if (tag !== "all" && a.tagCode !== tag) return false;
+      if (year !== "all" && a.year !== year) return false;
+      if (q) {
+        const hay = `${a.title} ${a.titleEn} ${a.summary} ${a.summaryEn}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [articles, query, tag, year, pubOnly]);
+
+  const featured = useMemo(() => {
+    const pubs = articles.filter((a) => a.published);
+    return { lead: pubs[0], side: pubs.slice(1, 4) };
+  }, [articles]);
+
+  const groups = useMemo(() => {
+    const map: Record<string, ArticleSummary[]> = {};
+    for (const a of filtered) {
+      if (!map[a.year]) map[a.year] = [];
+      map[a.year].push(a);
+    }
+    return Object.keys(map)
+      .sort()
+      .reverse()
+      .map((gy) => ({ year: gy, items: map[gy] }));
+  }, [filtered]);
+
+  const isDefaultView = tag === "all" && year === "all" && !pubOnly && !query.trim();
+
+  const resetFilters = () => {
+    setQuery("");
+    setTag("all");
+    setYear("all");
+    setPubOnly(false);
   };
 
-  const linkFor = (p: NotionPage) => {
-    const theme = document.documentElement.getAttribute("data-theme") || "light";
-    const lang = i18n.language.startsWith("en") ? "en" : "zh";
-    return `/article/${encodeURIComponent(p.urlSlug || "")}?lang=${lang}&theme=${theme}`;
-  };
-
-  const toggleYear = (y: string) =>
-    setExpandedYears((prev) => ({ ...prev, [y]: !prev[y] }));
-
-  if (loading) {
-    return (
-      <div className="min-h-screen">
-        <InkNav active="blog" />
-        <div className="ink-page-wrap" style={{ paddingTop: 110, paddingBottom: 60, color: "var(--ink-faint)" }}>
-          {isEn ? "Loading…" : "加载中…"}
-        </div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="min-h-screen">
-        <InkNav active="blog" />
-        <div className="ink-page-wrap" style={{ paddingTop: 110, paddingBottom: 60, color: "var(--cinnabar)" }}>
-          {error}
-        </div>
-      </div>
-    );
-  }
-
-  const INITIAL_SHOW = 5;
+  const articleHref = (slug: string) => buildHref(`/article/${encodeURIComponent(slug)}`);
 
   return (
-    <div className="min-h-screen">
-      <InkNav active="blog" />
-      <main className="ink-page-wrap" style={{ paddingBottom: 40 }}>
-        <div className="ink-kicker">{isEn ? "Writing · Archive" : "文 章 · 档 案"}</div>
-        <h1 className="ink-art-title">{isEn ? "Latest Posts" : "最新文章"}</h1>
-        <p className="ink-blog-lead">
-          {isEn
-            ? "Notes on engineering, design patterns, and shipping AI applications — from study notes (2019) to production practice."
-            : "工程化、设计模式与 AI 应用开发的实践记录——从 2019 年的学习笔记到今天的落地实践。"}
-        </p>
+    <div className="swiss-grain min-h-screen overflow-x-clip bg-[#F4F3EF] text-[#111110] transition-colors duration-200 dark:bg-[#0B0B0C] dark:text-[#F4F3EF]">
+      <ModernNav active="blog" />
 
-        {/* stats band */}
-        <div className="ink-astats">
-          <div className="ink-astat">
-            <div className="v">{stats.total}</div>
-            <div className="l">{isEn ? "posts" : "篇文章"}</div>
-          </div>
-          <div className="ink-astat">
-            <div className="v">{(stats.words / 10000).toFixed(1)}w</div>
-            <div className="l">{isEn ? "chars total" : "字"}</div>
-          </div>
-          <div className="ink-astat">
-            <div className="v">{stats.span}</div>
-            <div className="l">{isEn ? "time span" : "时间跨度"}</div>
-          </div>
-          <div className="ink-astat">
-            <div className="v">{stats.published}</div>
-            <div className="l">{isEn ? "featured" : "已发布精选"}</div>
-          </div>
-        </div>
-
-        {/* year brush bars */}
-        <div className="ink-ybars">
-          {yearSet.map((y) => {
-            const count = yearCounts[y] || 0;
-            const max = Math.max(1, ...Object.values(yearCounts));
-            return (
-              <button
-                key={y}
-                type="button"
-                className={`ink-ybar ${year === y ? "on" : ""}`}
-                onClick={() => setYear(y)}
-              >
-                <span className="bar" style={{ height: `${Math.max(6, Math.round((count / max) * 58))}px` }} />
-                <span className="n">{count}</span>
-                <span className="y">{y}</span>
-              </button>
-            );
-          })}
-          <button type="button" className={`ink-yall ${year === "all" ? "on" : ""}`} onClick={() => setYear("all")}>
-            {isEn ? "All" : "全部"} · {stats.total}
-          </button>
-        </div>
-
-        {/* tag chips */}
-        <div className="ink-fbar">
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {tagSet.map((code) => (
-              <button
-                key={code}
-                type="button"
-                className={`ink-chip ${tag === code ? "on" : ""}`}
-                onClick={() => setTag(code)}
-              >
-                {code === "all"
-                  ? isEn
-                    ? "All"
-                    : "全部"
-                  : (isEn ? TAG_LABELS[code]?.en : TAG_LABELS[code]?.zh) || code}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* search + publish toggle */}
-        <div className="ink-fbar" style={{ marginTop: 0 }}>
-          <input
-            className="ink-search"
-            type="search"
-            value={q}
-            placeholder={isEn ? "Search title / summary…" : "搜索标题 / 摘要…"}
-            onChange={(e) => setQ(e.target.value)}
-          />
-          <span
-            className={`ink-pubtoggle ${pubOnly ? "on" : ""}`}
-            role="switch"
-            aria-checked={pubOnly}
-            tabIndex={0}
-            onClick={() => setPubOnly((v) => !v)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") setPubOnly((v) => !v);
-            }}
+      <main className="swiss-grid-guides">
+        {/* Editorial Header */}
+        <section className="mx-auto max-w-[1360px] px-6 pb-10 pt-12 sm:px-10 sm:pt-16">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, ease: EASE }}
+            className="max-w-3xl"
           >
-            <span className="sw" />
-            <span>{isEn ? "Published only" : "仅看已发布"}</span>
-          </span>
-          <span className="ink-fcount">
-            {isEn
-              ? `${filtered.length} posts · ~${filtered
-                  .reduce((s, p) => s + (wordCounts[p.id] || 0), 0)
-                  .toLocaleString()} chars`
-              : `共 ${filtered.length} 篇 · 约 ${filtered
-                  .reduce((s, p) => s + (wordCounts[p.id] || 0), 0)
-                  .toLocaleString()} 字`}
-          </span>
-        </div>
+            <p className="font-mono-num text-xs text-[#FF4D1C] dark:text-[#FF5A2C]">
+              {isEn ? "Writing · Archive" : "技术写作 · 全部档案"}
+            </p>
+            <h1 className="mt-3 font-display text-[clamp(2.25rem,4.5vw,4rem)] font-extrabold leading-[1.04] tracking-[-0.035em] text-balance-title">
+              <MaskRevealLine delay={0.05}>
+                {isEn ? (
+                  <>
+                    Engineering Notes &amp;{" "}
+                    <span className="font-editorial-serif font-normal">Archive</span>
+                    <span className="text-[#FF4D1C] dark:text-[#FF5A2C]">.</span>
+                  </>
+                ) : (
+                  <>
+                    技术文章与
+                    <span className="font-editorial-serif font-normal">实践复盘</span>
+                    <span className="text-[#FF4D1C] dark:text-[#FF5A2C]">.</span>
+                  </>
+                )}
+              </MaskRevealLine>
+            </h1>
+            <p className="mt-4 max-w-2xl text-sm leading-7 text-[#555550] sm:text-base dark:text-[#A7A6A0]">
+              {isEn
+                ? "Notes on AI application engineering, frontend architecture, design patterns, and production troubleshooting — synced from Notion."
+                : "记录 AI 应用落地、前端架构演进、设计模式与真实问题复盘——从 2019 年学习笔记延续至今。"}
+            </p>
+          </motion.div>
+        </section>
 
-        {/* featured (only in default view) */}
-        {tag === "all" && year === "all" && !pubOnly && !q.trim() && featured.big && (
-          <>
-            <div className="ink-yr-head" style={{ marginTop: 38 }}>
-              <span className="yy">{isEn ? "Featured" : "精选文章"}</span>
-              <span className="yc">{isEn ? "published" : "已发布"}</span>
-              <span className="yl" />
-            </div>
-            <div className="ink-feat-grid">
-              <a className="ink-feat-big" href={linkFor(featured.big)}>
-                <span className="fb-tag">{getPageTagInfo(featured.big).label || "—"}</span>
-                <h3>{extractTitle(featured.big, featured.big.content_markdown)}</h3>
-                <p>
-                  {(isEn ? summaryEnOf(featured.big) : "") || summaryOf(featured.big) || "—"}
-                </p>
-                <div className="ink-feat-meta">
-                  <span>{(getEffectiveDate(featured.big) || "").slice(0, 10)}</span>
-                  <span>
-                    {(wordCounts[featured.big.id] || 0).toLocaleString()}
-                    {isEn ? " chars" : " 字"}
-                  </span>
+        {loading && (
+          <section className="border-t border-black/10 dark:border-white/10">
+            <div className="mx-auto grid max-w-[1360px] grid-cols-2 divide-x divide-black/10 px-6 py-8 sm:px-10 lg:grid-cols-4 dark:divide-white/10">
+              {["s1", "s2", "s3", "s4"].map((sk) => (
+                <div key={sk} className="px-4 py-2">
+                  <div className="h-7 w-16 animate-pulse rounded bg-black/8 dark:bg-white/10" />
+                  <div className="mt-2 h-3 w-24 animate-pulse rounded bg-black/6 dark:bg-white/8" />
                 </div>
-              </a>
-              <div className="ink-feat-side">
-                {featured.rest.map((p) => (
-                  <a className="ink-feat-item" key={p.id} href={linkFor(p)}>
-                    <div className="fi-t">{extractTitle(p, p.content_markdown)}</div>
-                    <div className="fi-m">
-                      <span>{(getEffectiveDate(p) || "").slice(0, 10)}</span>
-                      <span>{getPageTagInfo(p).label || "—"}</span>
-                      <span>
-                        {(wordCounts[p.id] || 0).toLocaleString()}
-                        {isEn ? " chars" : " 字"}
-                      </span>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {!loading && error && (
+          <section className="border-t border-black/10 dark:border-white/10">
+            <div className="mx-auto max-w-[1360px] px-6 py-16 text-center sm:px-10">
+              <p className="text-sm font-medium text-[#FF4D1C] dark:text-[#FF5A2C]">{error}</p>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mt-4 inline-flex items-center gap-2 rounded-md bg-[#111110] px-4 py-2 text-xs font-medium text-[#F4F3EF] dark:bg-[#F4F3EF] dark:text-[#0B0B0C]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>{isEn ? "Reload" : "重新加载"}</span>
+              </button>
+            </div>
+          </section>
+        )}
+
+        {!loading && !error && (
+          <>
+            {/* Full-Bleed Hairline Stats Strip */}
+            <div className="relative">
+              <AnimatedHairline />
+              <div className="mx-auto grid max-w-[1360px] grid-cols-2 gap-y-6 px-6 py-6 sm:px-10 lg:grid-cols-4 lg:divide-x lg:divide-black/10 dark:lg:divide-white/10">
+                {[
+                  { value: String(stats.total), label: isEn ? "Total Posts" : "文章总数" },
+                  {
+                    value: `${(stats.words / 10000).toFixed(1)}w`,
+                    label: isEn ? "Characters Written" : "累计字数",
+                  },
+                  { value: stats.span, label: isEn ? "Time Span" : "写作跨度" },
+                  {
+                    value: String(stats.published),
+                    label: isEn ? "Published Featured" : "已发布精选",
+                  },
+                ].map((item, idx) => (
+                  <div key={item.label} className={idx > 0 ? "lg:pl-8" : ""}>
+                    <div className="font-mono-num text-2xl font-bold tracking-tight text-[#111110] sm:text-3xl dark:text-[#F4F3EF]">
+                      {item.value}
                     </div>
-                  </a>
+                    <div className="mt-1 text-xs text-[#555550] dark:text-[#A7A6A0]">
+                      {item.label}
+                    </div>
+                  </div>
                 ))}
               </div>
+              <AnimatedHairline delay={0.1} />
             </div>
+
+            {/* Interactive Year Bar Chart + Filters Band */}
+            <section className="border-b border-black/10 dark:border-white/10">
+              <div className="mx-auto max-w-[1360px] px-6 py-8 sm:px-10">
+                {/* Year distribution */}
+                <div className="flex flex-wrap items-end justify-between gap-6 border-b border-black/10 pb-6 dark:border-white/10">
+                  <div className="flex flex-wrap items-end gap-4 sm:gap-6">
+                    {yearSet.map((y) => {
+                      const count = yearCounts[y] || 0;
+                      const active = year === y;
+                      const heightPx = Math.max(10, Math.round((count / maxYearCount) * 52));
+                      return (
+                        <button
+                          key={y}
+                          type="button"
+                          onClick={() => setYear(active ? "all" : y)}
+                          aria-pressed={active}
+                          className="group flex flex-col items-center gap-1.5"
+                        >
+                          <span className="font-mono-num text-[11px] text-[#7E7E78] dark:text-[#72726C]">
+                            {count}
+                          </span>
+                          <motion.span
+                            initial={{ scaleY: 0 }}
+                            animate={{ scaleY: 1 }}
+                            transition={{ duration: 0.36, ease: EASE }}
+                            style={{ height: `${heightPx}px`, transformOrigin: "bottom" }}
+                            className={`w-7 rounded-t-sm transition-colors ${
+                              active
+                                ? "bg-[#FF4D1C] dark:bg-[#FF5A2C]"
+                                : "bg-black/18 group-hover:bg-[#111110] dark:bg-white/18 dark:group-hover:bg-[#F4F3EF]"
+                            }`}
+                          />
+                          <span
+                            className={`font-mono-num text-xs font-medium ${
+                              active
+                                ? "text-[#FF4D1C] dark:text-[#FF5A2C]"
+                                : "text-[#555550] dark:text-[#A7A6A0]"
+                            }`}
+                          >
+                            {y}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setYear("all")}
+                    className={`rounded-md border px-3 py-1.5 font-mono-num text-xs font-medium whitespace-nowrap transition-colors ${
+                      year === "all"
+                        ? "border-[#111110] bg-[#111110] text-[#F4F3EF] dark:border-[#F4F3EF] dark:bg-[#F4F3EF] dark:text-[#0B0B0C]"
+                        : "border-black/12 text-[#555550] hover:border-[#111110] hover:text-[#111110] dark:border-white/14 dark:text-[#A7A6A0] dark:hover:border-white dark:hover:text-[#F4F3EF]"
+                    }`}
+                  >
+                    {isEn ? `All Years · ${stats.total}` : `全部年份 · ${stats.total}`}
+                  </button>
+                </div>
+
+                {/* Topic Segmented Tabs + Search Row */}
+                <div className="mt-6 flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {tagSet.map((code) => {
+                      const active = tag === code;
+                      const label =
+                        code === "all"
+                          ? isEn
+                            ? "All Topics"
+                            : "全部主题"
+                          : (isEn ? TAG_LABELS[code]?.en : TAG_LABELS[code]?.zh) || code;
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => setTag(code)}
+                          aria-pressed={active}
+                          className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                            active
+                              ? "bg-[#FF4D1C] text-white dark:bg-[#FF5A2C]"
+                              : "border border-black/10 text-[#555550] hover:border-black/30 hover:text-[#111110] dark:border-white/12 dark:text-[#A7A6A0] dark:hover:border-white/30 dark:hover:text-[#F4F3EF]"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="relative min-w-[220px] flex-1 sm:w-64">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#7E7E78]" />
+                      <input
+                        type="search"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        placeholder={
+                          isEn ? "Search title or summary..." : "搜索文章标题或摘要..."
+                        }
+                        className="h-9 w-full rounded-md border border-black/12 bg-transparent pl-9 pr-3 text-xs text-[#111110] outline-none transition-colors placeholder:text-[#7E7E78] focus:border-[#111110] dark:border-white/14 dark:text-[#F4F3EF] dark:placeholder:text-[#72726C] dark:focus:border-[#F4F3EF]"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={pubOnly}
+                      onClick={() => setPubOnly((v) => !v)}
+                      className="inline-flex items-center gap-2 text-xs font-medium text-[#555550] whitespace-nowrap dark:text-[#A7A6A0]"
+                    >
+                      <span
+                        className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                          pubOnly
+                            ? "bg-[#FF4D1C] dark:bg-[#FF5A2C]"
+                            : "bg-black/15 dark:bg-white/20"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                            pubOnly ? "translate-x-4" : "translate-x-1"
+                          }`}
+                        />
+                      </span>
+                      <span>{isEn ? "Published only" : "仅看已发布"}</span>
+                    </button>
+
+                    <span className="font-mono-num text-xs text-[#7E7E78] dark:text-[#72726C]">
+                      {isEn ? `${filtered.length} posts` : `共 ${filtered.length} 篇`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Featured Editorial Spread (Default Unfiltered View) */}
+            {isDefaultView && featured.lead && (
+              <section className="border-b border-black/10 dark:border-white/10">
+                <div className="mx-auto grid max-w-[1360px] grid-cols-1 divide-y divide-black/10 px-6 sm:px-10 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-white/10">
+                  <a
+                    href={articleHref(featured.lead.slug)}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigateSpa(articleHref(featured.lead.slug));
+                    }}
+                    className="group flex flex-col justify-between py-10 lg:col-span-7 lg:pr-10"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 font-mono-num text-xs text-[#7E7E78] dark:text-[#72726C]">
+                        <span className="font-semibold text-[#FF4D1C] dark:text-[#FF5A2C]">
+                          {featured.lead.tagLabel || (isEn ? "Featured" : "精选")}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{featured.lead.date}</span>
+                        {featured.lead.wordCount > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {featured.lead.wordCount.toLocaleString()}
+                              {isEn ? " chars" : " 字"}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <h2 className="mt-4 font-display text-2xl font-bold leading-snug tracking-tight transition-colors group-hover:text-[#FF4D1C] sm:text-3xl dark:group-hover:text-[#FF5A2C]">
+                        {isEn ? featured.lead.titleEn : featured.lead.title}
+                      </h2>
+                      <p className="mt-3 text-sm leading-7 text-[#555550] dark:text-[#A7A6A0]">
+                        {(isEn ? featured.lead.summaryEn : featured.lead.summary) || "—"}
+                      </p>
+                    </div>
+                    <div className="mt-6 inline-flex items-center gap-1.5 text-xs font-semibold text-[#111110] group-hover:text-[#FF4D1C] dark:text-[#F4F3EF] dark:group-hover:text-[#FF5A2C]">
+                      <span>{isEn ? "Read article" : "阅读全文"}</span>
+                      <ArrowRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-1" />
+                    </div>
+                  </a>
+
+                  <div className="flex flex-col divide-y divide-black/10 lg:col-span-5 lg:pl-10 dark:divide-white/10">
+                    {featured.side.map((art) => (
+                      <a
+                        key={art.id}
+                        href={articleHref(art.slug)}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigateSpa(articleHref(art.slug));
+                        }}
+                        className="group flex flex-1 flex-col justify-center py-6 transition-colors"
+                      >
+                        <div className="font-mono-num text-[11px] text-[#7E7E78] dark:text-[#72726C]">
+                          {art.date} · {art.tagLabel || "—"} · {art.wordCount.toLocaleString()}
+                          {isEn ? " chars" : " 字"}
+                        </div>
+                        <div className="mt-1.5 font-display text-sm font-bold leading-snug text-[#111110] transition-colors group-hover:text-[#FF4D1C] sm:text-base dark:text-[#F4F3EF] dark:group-hover:text-[#FF5A2C]">
+                          {isEn ? art.titleEn : art.title}
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* Swiss Ledger Grouped by Year */}
+            <section className="mx-auto max-w-[1360px] px-6 py-14 sm:px-10 sm:py-16">
+              {groups.length === 0 ? (
+                <div className="border-y border-black/10 py-14 text-center dark:border-white/10">
+                  <p className="text-sm font-medium text-[#555550] dark:text-[#A7A6A0]">
+                    {isEn
+                      ? "No articles match your current filters."
+                      : "未找到符合当前筛选条件的文章。"}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="mt-4 inline-flex items-center gap-2 rounded-md bg-[#111110] px-4 py-2 text-xs font-medium text-[#F4F3EF] hover:bg-[#FF4D1C] dark:bg-[#F4F3EF] dark:text-[#0B0B0C] dark:hover:bg-[#FF5A2C] dark:hover:text-white"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>{isEn ? "Reset Filters" : "重置筛选条件"}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-14">
+                  {groups.map(({ year: gy, items }) => {
+                    const expanded = expandedYears[gy] ?? false;
+                    const shown = expanded ? items : items.slice(0, INITIAL_SHOW);
+                    const hidden = items.length - INITIAL_SHOW;
+
+                    return (
+                      <div key={gy}>
+                        <div className="flex items-baseline gap-3 border-b border-black/15 pb-3 dark:border-white/15">
+                          <h2 className="font-mono-num text-2xl font-bold text-[#111110] dark:text-[#F4F3EF]">
+                            {gy}
+                          </h2>
+                          <span className="font-mono-num text-xs text-[#7E7E78] dark:text-[#72726C]">
+                            {items.length} {isEn ? "posts" : "篇"}
+                          </span>
+                        </div>
+
+                        <div className="divide-y divide-black/10 dark:divide-white/10">
+                          {shown.map((art) => (
+                            <a
+                              key={art.id}
+                              href={articleHref(art.slug)}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                navigateSpa(articleHref(art.slug));
+                              }}
+                              className="group grid grid-cols-1 items-baseline gap-2 py-4 transition-colors sm:grid-cols-12"
+                            >
+                              <span className="font-mono-num text-xs text-[#7E7E78] sm:col-span-2 dark:text-[#72726C]">
+                                {art.date || "—"}
+                              </span>
+                              <span className="font-display text-sm font-semibold text-[#111110] transition-colors group-hover:text-[#FF4D1C] sm:col-span-6 sm:text-[15px] dark:text-[#F4F3EF] dark:group-hover:text-[#FF5A2C]">
+                                {isEn ? art.titleEn : art.title}
+                              </span>
+                              <span className="flex flex-wrap items-center gap-2 font-mono-num text-xs text-[#7E7E78] sm:col-span-4 sm:justify-end dark:text-[#72726C]">
+                                <span>{art.tagLabel || (isEn ? "Note" : "笔记")}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  {art.wordCount.toLocaleString()}
+                                  {isEn ? " chars" : " 字"}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={
+                                    art.published
+                                      ? "font-semibold text-[#FF4D1C] dark:text-[#FF5A2C]"
+                                      : ""
+                                  }
+                                >
+                                  {art.published
+                                    ? isEn
+                                      ? "Published"
+                                      : "已发布"
+                                    : isEn
+                                      ? "Draft"
+                                      : "草稿"}
+                                </span>
+                              </span>
+                            </a>
+                          ))}
+                        </div>
+
+                        {items.length > INITIAL_SHOW && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedYears((prev) => ({ ...prev, [gy]: !prev[gy] }))
+                            }
+                            className="mt-3 w-full border-t border-black/10 py-3 font-mono-num text-xs font-medium text-[#555550] transition-colors hover:text-[#FF4D1C] dark:border-white/10 dark:text-[#A7A6A0] dark:hover:text-[#FF5A2C]"
+                          >
+                            {expanded
+                              ? isEn
+                                ? "Collapse"
+                                : "收起"
+                              : isEn
+                                ? `Show ${hidden} more`
+                                : `展开其余 ${hidden} 篇`}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </>
         )}
-
-        {/* archive groups */}
-        <div className="ink-yr-head">
-          <span className="yy">{isEn ? "Archive" : "全部档案"}</span>
-          <span className="yc">{isEn ? "drafts included" : "含写作中的草稿"}</span>
-          <span className="yl" />
-        </div>
-        {groups.length === 0 && (
-          <div className="ink-empty">
-            <span className="zi">{isEn ? "∅" : "空"}</span>
-            {isEn ? "No matching posts" : "未找到匹配的文章"}
-          </div>
-        )}
-        {groups.map(({ year: gy, items }) => {
-          const expanded = expandedYears[gy] ?? false;
-          const shown = expanded ? items : items.slice(0, INITIAL_SHOW);
-          const hidden = items.length - INITIAL_SHOW;
-          return (
-            <div key={gy}>
-              <div className="ink-yr-head">
-                <span className="yy">{gy}</span>
-                <span className="yc">{items.length}</span>
-                <span className="yl" />
-              </div>
-              {shown.map((p) => {
-                const published = getStatus(p) === "Published";
-                return (
-                  <a className="ink-row" key={p.id} href={linkFor(p)}>
-                    <span className="r-date">{(getEffectiveDate(p) || "").slice(0, 10)}</span>
-                    <span className="r-title">{extractTitle(p, p.content_markdown)}</span>
-                    <span className="r-tag">{getPageTagInfo(p).label || "—"}</span>
-                    <span className="r-words">
-                      {(wordCounts[p.id] || 0).toLocaleString()}
-                      {isEn ? " chars" : " 字"}
-                    </span>
-                    <span className={`r-badge ${published ? "pub" : ""}`}>
-                      {published ? (isEn ? "PUBLISHED" : "已发布") : isEn ? "DRAFT" : "草稿"}
-                    </span>
-                  </a>
-                );
-              })}
-              {items.length > INITIAL_SHOW && (
-                <button type="button" className="ink-expand" onClick={() => toggleYear(gy)}>
-                  {expanded
-                    ? isEn
-                      ? "Collapse ↑"
-                      : "收起 ↑"
-                    : isEn
-                      ? `Show ${hidden} more ↓`
-                      : `展开更多 ${hidden} 篇 ↓`}
-                </button>
-              )}
-            </div>
-          );
-        })}
       </main>
-      <InkFooter />
+
+      <ModernFooter />
+      <FloatingDock />
+      <ModernAsk />
     </div>
   );
 };
@@ -540,9 +525,9 @@ const ArticleListInner: React.FC = () => {
 export default function ArticleList() {
   return (
     <ThemeProvider>
-      <InkProvider>
+      <DesignSystemProvider>
         <ArticleListInner />
-      </InkProvider>
+      </DesignSystemProvider>
     </ThemeProvider>
   );
 }
